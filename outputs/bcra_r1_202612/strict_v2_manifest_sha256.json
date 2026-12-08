@@ -1,0 +1,51 @@
+{
+  "manifest_version": "bcra_r1_202612",
+  "validator": "llm_rationale_gnn/strict_evidence.py::validate (zero-repair strict_v2)",
+  "repaired_rows_total": 0,
+  "datasets": {
+    "Meta-Phish": {
+      "strict_csv_sha256_prefix": "50a9cb38559cb96e",
+      "audited_cards": 2763,
+      "retained_cards": 1720,
+      "accept_rate_pct": 62.25,
+      "native_abstentions": 279,
+      "direction_mismatch_rejected": 694,
+      "other_rejected": 70,
+      "repaired_rows": 0,
+      "retained_edge_rows": 9432
+    },
+    "ZipZap-DXL": {
+      "strict_csv_sha256_prefix": "9e5f61370e5f792b",
+      "audited_cards": 14985,
+      "retained_cards": 8238,
+      "accept_rate_pct": 54.97,
+      "native_abstentions": 2783,
+      "direction_mismatch_rejected": 3405,
+      "other_rejected": 559,
+      "repaired_rows": 0,
+      "retained_edge_rows": 40135
+    },
+    "Illicit-ETH": {
+      "strict_csv_sha256_prefix": "45a6b6c8c098ede5",
+      "audited_cards": 4671,
+      "retained_cards": 2338,
+      "accept_rate_pct": 50.05,
+      "native_abstentions": 963,
+      "direction_mismatch_rejected": 1242,
+      "other_rejected": 128,
+      "repaired_rows": 0,
+      "retained_edge_rows": 11007
+    },
+    "Eth-Ponzi": {
+      "strict_csv_sha256_prefix": "45a1baa650caf0a7",
+      "audited_cards": 4361,
+      "retained_cards": 2521,
+      "accept_rate_pct": 57.81,
+      "native_abstentions": 1050,
+      "direction_mismatch_rejected": 695,
+      "other_rejected": 95,
+      "repaired_rows": 0,
+      "retained_edge_rows": 11600
+    }
+  }
+}

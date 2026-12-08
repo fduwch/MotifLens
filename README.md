@@ -9,10 +9,16 @@ This package is prepared for paper review. It includes the implementation, table
 ## Structure
 
 ```text
-llm_rationale_gnn/          Core graph loading, evidence attachment, metrics, and GNN modules.
-scripts/                    Dataset conversion, evidence generation, training, baselines, and explanation scripts.
+llm_rationale_gnn/          Core graph loading, tie-aware rule evidence, zero-repair strict_evidence
+                            (strict_v2 & structural v3.1), audit_integrity, metrics, and GNN modules.
+scripts/                    Dataset conversion, evidence generation, unified v3 fixed-width training
+                            (train_sampled.py), baselines, and explanation scripts.
+tests/                      Unit tests for tie-aware percentile_rank, zero-repair validators, and
+                            fixed-width Equation (6) zero-masked ablations.
 experiments/                Scripts used to summarize paper tables and audit completed metrics.
-outputs/                    Small aggregate CSV/Markdown result artifacts used for table verification.
+outputs/bcra_r1_202612/     Verified 5-seed per-seed CSVs, Related Work baseline reproductions, paired
+                            significance tests, and strict_v2 SHA-256 provenance manifest.
+archive/                    Superseded June 2026 exploratory aggregates and partial baseline logs.
 data/                       Dataset placement and format notes.
 prompts/                    LLM Motif evidence prompt documentation.
 ```

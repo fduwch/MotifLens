@@ -191,10 +191,20 @@ def build_cards_from_candidate_evidence(
             event_frames.append(incoming)
         if event_frames:
             events = pd.concat(event_frames, ignore_index=True)
-            events = events.sort_values(
-                ["_target_idx", "evidence_score", "edge_pos"],
-                ascending=[True, False, True],
-            )
+            sort_cols = ["_target_idx", "evidence_score"]
+            sort_asc = [True, False]
+            for col, asc in [
+                ("timestamp_num", True),
+                ("amount_percentile", False),
+                ("src_out_degree", False),
+                ("dst_in_degree", False),
+                ("dst_idx", True),
+                ("src_idx", True),
+            ]:
+                if col in events.columns:
+                    sort_cols.append(col)
+                    sort_asc.append(asc)
+            events = events.sort_values(sort_cols, ascending=sort_asc, kind="mergesort")
             partials.append(events.groupby("_target_idx", sort=False).head(max_edges_per_card))
 
         if chunk_id == 1 or chunk_id % 5 == 0:
@@ -214,10 +224,20 @@ def build_cards_from_candidate_evidence(
 
     if partials:
         top_rows = pd.concat(partials, ignore_index=True)
-        top_rows = top_rows.sort_values(
-            ["_target_idx", "evidence_score", "edge_pos"],
-            ascending=[True, False, True],
-        )
+        sort_cols = ["_target_idx", "evidence_score"]
+        sort_asc = [True, False]
+        for col, asc in [
+            ("timestamp_num", True),
+            ("amount_percentile", False),
+            ("src_out_degree", False),
+            ("dst_in_degree", False),
+            ("dst_idx", True),
+            ("src_idx", True),
+        ]:
+            if col in top_rows.columns:
+                sort_cols.append(col)
+                sort_asc.append(asc)
+        top_rows = top_rows.sort_values(sort_cols, ascending=sort_asc, kind="mergesort")
         top_rows = top_rows.groupby("_target_idx", sort=False).head(max_edges_per_card)
         grouped = {int(target_idx): frame for target_idx, frame in top_rows.groupby("_target_idx", sort=False)}
     else:
@@ -543,7 +563,7 @@ def main() -> None:
                     result["target_id"] = card["target_id"]
                 if card is None:
                     continue
-                norm = normalize_result(result, card)
+                norm = normalize_result(result, card, min_confidence=args.min_confidence)
                 normalized.append(norm)
                 response_fh.write(
                     json.dumps({"target_id": norm["target_id"], "raw_content": item.get("raw_content", ""), "result": norm}, ensure_ascii=False)

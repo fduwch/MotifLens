@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterable, Optional
 
 import numpy as np
 import pandas as pd
+from scipy.stats import rankdata
 
 
 EVIDENCE_TYPES = (
@@ -32,12 +33,15 @@ class EvidenceConfig:
 
 
 def percentile_rank(values: np.ndarray) -> np.ndarray:
-    if len(values) == 0:
-        return values.astype(np.float64)
-    order = np.argsort(values, kind="mergesort")
-    ranks = np.empty(len(values), dtype=np.float64)
-    ranks[order] = np.linspace(0.0, 1.0, len(values), endpoint=True)
-    return ranks
+    arr = np.asarray(values, dtype=np.float64)
+    n = len(arr)
+    if n == 0:
+        return arr.copy()
+    if n == 1:
+        return np.array([0.0], dtype=np.float64)
+    # Tie-aware, permutation-invariant average rank mapped to [0, 1]
+    avg_ranks = rankdata(arr, method="average")
+    return (avg_ranks - 1.0) / float(n - 1)
 
 
 def compute_time_since_last_inflow(edge_df: pd.DataFrame) -> np.ndarray:
@@ -66,6 +70,10 @@ def compute_time_since_last_inflow(edge_df: pd.DataFrame) -> np.ndarray:
 
 def candidate_feature_frame(edge_df: pd.DataFrame) -> pd.DataFrame:
     amount = pd.to_numeric(edge_df.get("amount_num", 1.0), errors="coerce").fillna(0.0).clip(lower=0.0).to_numpy(dtype=np.float64)
+    if "timestamp_num" in edge_df.columns:
+        ts = pd.to_numeric(edge_df["timestamp_num"], errors="coerce").fillna(np.inf).to_numpy(dtype=np.float64)
+    else:
+        ts = np.full(len(edge_df), np.inf, dtype=np.float64)
     src = edge_df["src_idx"].to_numpy(dtype=np.int64)
     dst = edge_df["dst_idx"].to_numpy(dtype=np.int64)
     num_nodes = int(max(src.max(initial=0), dst.max(initial=0)) + 1)
@@ -84,6 +92,8 @@ def candidate_feature_frame(edge_df: pd.DataFrame) -> pd.DataFrame:
             "edge_pos": edge_df["edge_pos"].to_numpy(dtype=np.int64),
             "src_idx": src,
             "dst_idx": dst,
+            "amount_num": amount,
+            "timestamp_num": ts,
             "amount_percentile": amount_pct,
             "src_out_degree": out_degree[src],
             "dst_in_degree": in_degree[dst],
@@ -137,6 +147,8 @@ def rule_score_candidates(edge_df: pd.DataFrame, config: EvidenceConfig) -> pd.D
             "edge_pos",
             "src_idx",
             "dst_idx",
+            "amount_num",
+            "timestamp_num",
             "amount_percentile",
             "src_out_degree",
             "dst_in_degree",
@@ -149,8 +161,13 @@ def rule_score_candidates(edge_df: pd.DataFrame, config: EvidenceConfig) -> pd.D
     out["evidence_type"] = type_names[keep]
 
     if config.top_edges_per_source > 0:
+        # Permutation-invariant secondary tie-breaking: score desc, timestamp asc, amount desc, dst asc
         out = (
-            out.sort_values(["src_idx", "evidence_score"], ascending=[True, False])
+            out.sort_values(
+                ["src_idx", "evidence_score", "timestamp_num", "amount_num", "dst_idx"],
+                ascending=[True, False, True, False, True],
+                kind="mergesort",
+            )
             .groupby("src_idx", as_index=False, group_keys=False)
             .head(config.top_edges_per_source)
         )
@@ -170,7 +187,7 @@ def rule_score_candidates(edge_df: pd.DataFrame, config: EvidenceConfig) -> pd.D
             r.append("receiver_consolidation_like")
         reasons.append("|".join(r) if r else "none")
     out["reason_codes"] = reasons
-    out = out.drop(columns=["_row_pos"]).sort_values("edge_pos").reset_index(drop=True)
+    out = out.drop(columns=["_row_pos", "amount_num", "timestamp_num"]).sort_values("edge_pos").reset_index(drop=True)
     return out
 
 

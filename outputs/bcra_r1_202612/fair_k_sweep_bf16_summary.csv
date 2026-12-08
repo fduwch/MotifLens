@@ -1,0 +1,6 @@
+config,n_cards,accepted,accept_pct,counter_pct_of_accepted,retained_edge_rows,batch_size,max_new_tokens,shared_accepted,polarity_agree_pct,polarity_kappa,motif_agree_pct,motif_kappa
+thr20_k6,150,108,72.0,44.44,521,1,384,108,100.0,1.0,100.0,1.0
+thr20_k4,150,123,82.0,34.96,419,1,384,102,90.2,0.7945,90.2,0.7945
+thr20_k12,150,108,72.0,63.89,938,1,384,94,86.17,0.7278,86.17,0.7278
+thr15_k6,150,108,72.0,44.44,523,1,384,108,100.0,1.0,100.0,1.0
+thr30_k6,150,117,78.0,43.59,509,1,384,101,99.01,0.9796,99.01,0.9796

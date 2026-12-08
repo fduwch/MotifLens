@@ -1,4 +1,12 @@
 #!/usr/bin/env python
+"""Card construction & LLM response collection script.
+
+IMPORTANT (BCRA Major Revision Provenance):
+The final BCRA manuscript does NOT retain repaired/backfilled LLM motif rows.
+All reported Table 5--8 results are validated through the zero-repair validator
+``llm_rationale_gnn.strict_evidence.validate`` (``strict_v2``, 0 repairs) and
+extended with structural-consistency invariants in ``validate_v31`` (Section 4.2).
+"""
 from __future__ import annotations
 
 import argparse
@@ -22,6 +30,7 @@ if str(ROOT) not in sys.path:
 
 from llm_rationale_gnn.data import load_graph
 from llm_rationale_gnn.evidence import EvidenceConfig, rule_score_candidates
+from llm_rationale_gnn.strict_evidence import validate as strict_validate
 
 
 MOTIF_TYPES = (
@@ -224,7 +233,20 @@ def build_cards(
         else:
             rows = observations.iloc[list(positions)].copy()
             rows["_role"] = np.where(rows["src_idx"].to_numpy() == int(node_idx), "outgoing", "incoming")
-            rows = rows.sort_values(["evidence_score", "edge_pos"], ascending=[False, True]).head(max_edges_per_card)
+            sort_cols = ["evidence_score"]
+            sort_asc = [False]
+            for col, asc in [
+                ("timestamp_num", True),
+                ("amount_percentile", False),
+                ("src_out_degree", False),
+                ("dst_in_degree", False),
+                ("dst_idx", True),
+                ("src_idx", True),
+            ]:
+                if col in rows.columns:
+                    sort_cols.append(col)
+                    sort_asc.append(asc)
+            rows = rows.sort_values(sort_cols, ascending=sort_asc, kind="mergesort").head(max_edges_per_card)
             candidate_edges = [
                 compact_edge(row, str(row["_role"]), f"e{i}")
                 for i, (_, row) in enumerate(rows.iterrows())
@@ -421,58 +443,40 @@ def motif_has_required_signal(card: dict[str, Any], motif: str, edge_ids: list[s
     return motif in SUPPORT_MOTIFS
 
 
-def normalize_result(item: dict[str, Any], card: dict[str, Any]) -> dict[str, Any]:
-    motif = str(item.get("motif_type", "insufficient_evidence"))
-    if motif not in MOTIF_TYPES:
-        motif = "insufficient_evidence"
-    polarity = str(item.get("polarity", "neutral")).lower()
-    if polarity not in {"support", "counter", "neutral"}:
-        polarity = "neutral"
-    confidence = max(0.0, min(1.0, safe_float(item.get("confidence"), 0.0)))
-    if motif == "insufficient_evidence":
-        polarity = "neutral"
-        confidence = min(confidence, 0.5)
-    edge_ids = item.get("supporting_edge_ids", [])
-    if isinstance(edge_ids, str):
-        edge_ids = [edge_ids]
-    valid_ids = {edge["edge_id"] for edge in card["candidate_edges"]}
-    edge_ids = [str(edge_id) for edge_id in edge_ids if str(edge_id) in valid_ids]
-    if polarity == "support":
-        allowed_ids = allowed_support_edge_ids(card, motif)
-    elif polarity == "counter":
-        allowed_ids = allowed_counter_edge_ids(card, motif)
-    else:
-        allowed_ids = set()
-    edge_ids = [edge_id for edge_id in edge_ids if edge_id in allowed_ids]
-    if not edge_ids and polarity == "support" and motif in SUPPORT_MOTIFS:
-        edge_ids = [edge["edge_id"] for edge in card["candidate_edges"] if edge["edge_id"] in allowed_ids][:3]
-    if not edge_ids and polarity == "counter" and motif in COUNTER_MOTIFS:
-        edge_ids = [edge["edge_id"] for edge in card["candidate_edges"] if edge["edge_id"] in allowed_ids][:3]
-    post_filter_reason = ""
-    if polarity == "support" and motif in SUPPORT_MOTIFS and not motif_has_required_signal(card, motif, edge_ids):
-        motif = "insufficient_evidence"
-        polarity = "neutral"
-        confidence = min(confidence, 0.4)
-        edge_ids = []
-        post_filter_reason = "post_filter_missing_required_signal"
-    if not ((polarity == "support" and motif in SUPPORT_MOTIFS) or (polarity == "counter" and motif in COUNTER_MOTIFS)):
-        edge_ids = []
-    reasons = item.get("reason_codes", [])
-    if isinstance(reasons, str):
-        reasons = reason_list(reasons)
-    reasons = [normalize_reason_code(reason) for reason in reasons if normalize_reason_code(reason)]
-    if post_filter_reason:
-        reasons.append(post_filter_reason)
+def normalize_result(item: dict[str, Any], card: dict[str, Any], min_confidence: float = 0.35) -> dict[str, Any]:
+    """Zero-repair strict validation entry point (strict_v2).
+
+    Never clips out-of-range confidence, never backfills invalid or wrong-direction
+    edge IDs, and never retains out-of-vocabulary or ungrounded reason codes.
+    """
+    verdict = strict_validate(card, item, min_confidence=min_confidence)
+    if verdict["accepted"]:
+        accepted_item = verdict["item"]
+        return {
+            "target_id": card["target_id"],
+            "target_node_idx": int(card["target_node_idx"]),
+            "address": card["address"],
+            "motif_type": accepted_item["motif_type"],
+            "confidence": float(accepted_item["confidence"]),
+            "polarity": accepted_item["polarity"],
+            "supporting_edge_ids": list(accepted_item["supporting_edge_ids"]),
+            "reason_codes": list(accepted_item["reason_codes"]),
+            "validation_status": "accepted",
+            "validation_reason": verdict["reason"],
+            "rationale": str(item.get("rationale", ""))[:500] if isinstance(item, dict) else "",
+        }
     return {
         "target_id": card["target_id"],
         "target_node_idx": int(card["target_node_idx"]),
         "address": card["address"],
-        "motif_type": motif,
-        "confidence": confidence,
-        "polarity": polarity,
-        "supporting_edge_ids": edge_ids,
-        "reason_codes": reasons,
-        "rationale": str(item.get("rationale", ""))[:500],
+        "motif_type": "insufficient_evidence",
+        "confidence": 0.0,
+        "polarity": "neutral",
+        "supporting_edge_ids": [],
+        "reason_codes": [],
+        "validation_status": "rejected",
+        "validation_reason": verdict["reason"],
+        "rationale": str(item.get("rationale", ""))[:500] if isinstance(item, dict) else "",
     }
 
 
@@ -508,34 +512,29 @@ def evidence_rows_from_results(cards: list[dict[str, Any]], results: list[dict[s
     card_by_id = {card["target_id"]: card for card in cards}
     rows: list[dict[str, Any]] = []
     for result in results:
-        card = card_by_id.get(result["target_id"])
+        card = card_by_id.get(result.get("target_id"))
         if card is None:
             continue
+        verdict = strict_validate(card, result, min_confidence=min_confidence)
+        if not verdict["accepted"]:
+            continue
+        accepted_item = verdict["item"]
         edge_by_id = {edge["edge_id"]: edge for edge in card["candidate_edges"]}
-        keep_support = result["polarity"] == "support" and result["motif_type"] in SUPPORT_MOTIFS
-        keep_counter = result["polarity"] == "counter" and result["motif_type"] in COUNTER_MOTIFS
-        if not (keep_support or keep_counter):
-            continue
-        if result["confidence"] < min_confidence:
-            continue
-        reasons = result["reason_codes"] or [result["motif_type"]]
-        reason_codes = "|".join(reasons)
-        for edge_id in result["supporting_edge_ids"]:
-            edge = edge_by_id.get(edge_id)
-            if not edge:
-                continue
+        reason_codes = "|".join(accepted_item["reason_codes"])
+        for edge_id in accepted_item["supporting_edge_ids"]:
+            edge = edge_by_id[edge_id]
             rows.append(
                 {
                     "edge_pos": int(edge["edge_pos"]),
                     "src_idx": "",
                     "dst_idx": "",
-                    "target_idx": int(result["target_node_idx"]),
-                    "address": result["address"],
+                    "target_idx": int(card["target_node_idx"]),
+                    "address": card["address"],
                     "local_edge_id": edge_id,
-                    "evidence_score": float(result["confidence"]),
-                    "evidence_type": result["motif_type"],
+                    "evidence_score": float(accepted_item["confidence"]),
+                    "evidence_type": accepted_item["motif_type"],
                     "reason_codes": reason_codes,
-                    "polarity": result["polarity"],
+                    "polarity": accepted_item["polarity"],
                     "observation_score": edge["observation_score"],
                     "observation_type": edge["observation_type"],
                 }
@@ -663,12 +662,9 @@ def main() -> None:
                 result = item["result"]
                 target_id = str(result.get("target_id", ""))
                 card = card_by_id.get(target_id)
-                if card is None and len(batch) == 1:
-                    card = batch[0]
-                    result["target_id"] = card["target_id"]
                 if card is None:
                     continue
-                norm = normalize_result(result, card)
+                norm = normalize_result(result, card, min_confidence=args.min_confidence)
                 normalized.append(norm)
                 response_fh.write(
                     json.dumps({"target_id": norm["target_id"], "raw_content": item.get("raw_content", ""), "result": norm}, ensure_ascii=False)

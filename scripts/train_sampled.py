@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import sys
@@ -21,6 +22,7 @@ if str(ROOT) not in sys.path:
 
 from llm_rationale_gnn.data import append_node_evidence_features, append_typed_node_evidence_features, load_evidence, load_graph
 from llm_rationale_gnn.model import build_model
+from llm_rationale_gnn.audit_integrity import provenance, sha256_file, write_json, peak_rss_bytes
 
 
 def parse_args() -> argparse.Namespace:
@@ -28,6 +30,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--data-dir", required=True)
     parser.add_argument("--evidence", default=None)
     parser.add_argument("--llm-evidence", default=None, help="Optional motif evidence CSV used by motif_channel/scalar_plus_motif modes.")
+    parser.add_argument("--evidence-keep", choices=["all", "rule", "llm", "none"], default="all",
+                        help="Matched ablation: keep the full input width and zero excluded evidence columns.")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--epochs", type=int, default=120)
     parser.add_argument("--patience", type=int, default=40)
@@ -113,10 +117,12 @@ def classification_loss(
     focal_gamma: float,
     label_smoothing: float,
 ) -> torch.Tensor:
-    ce = F.cross_entropy(logits, target, weight=weights, reduction="none", label_smoothing=label_smoothing)
     if loss_name == "focal":
-        pt = torch.exp(-ce.detach()).clamp(1e-6, 1.0)
-        return (((1.0 - pt) ** focal_gamma) * ce).mean()
+        if label_smoothing != 0 or focal_gamma < 0:
+            raise ValueError("Standard focal loss requires unsmoothed labels and nonnegative gamma.")
+        log_pt = F.log_softmax(logits, dim=-1).gather(1, target[:, None]).squeeze(1)
+        return (-weights[target] * (1.0 - log_pt.exp()).pow(focal_gamma) * log_pt).mean()
+    ce = F.cross_entropy(logits, target, weight=weights, reduction="none", label_smoothing=label_smoothing)
     return ce.mean()
 
 
@@ -133,30 +139,31 @@ class BidirectionalNeighborSampler:
     def _neighbors(self, node: int, fanout: int) -> np.ndarray:
         in_start, in_end = self.in_csr.indptr[node], self.in_csr.indptr[node + 1]
         out_start, out_end = self.out_csr.indptr[node], self.out_csr.indptr[node + 1]
-        neigh = np.concatenate(
+        neigh = np.unique(np.concatenate(
             [
                 self.in_csr.indices[in_start:in_end],
                 self.out_csr.indices[out_start:out_end],
-                np.array([node], dtype=np.int32),
             ]
-        )
+        ))
+        neigh = neigh[neigh != node]
         if len(neigh) == 0:
-            return neigh
-        if len(neigh) > fanout:
-            neigh = self.rng.choice(neigh, size=fanout, replace=False)
-        neigh = np.unique(neigh)
+            return neigh.astype(np.int64, copy=False)
         if len(neigh) > fanout:
             neigh = self.rng.choice(neigh, size=fanout, replace=False)
         return neigh.astype(np.int64, copy=False)
 
     def sample(self, seeds: np.ndarray) -> tuple[np.ndarray, torch.Tensor, np.ndarray]:
         seeds = np.asarray(seeds, dtype=np.int64)
-        frontier = seeds
-        all_parts = [seeds]
+        frontier = np.unique(seeds)
+        all_parts = [frontier]
+        expanded = np.empty(0, dtype=np.int64)
         edge_src: list[int] = []
         edge_dst: list[int] = []
 
         for fanout in self.fanouts:
+            # A repeated supervised seed must not change its neighborhood weights.
+            # This is a union-subgraph sampler; each destination expands once.
+            expanded = np.union1d(expanded, frontier)
             next_parts: list[np.ndarray] = []
             for node in frontier:
                 neigh = self._neighbors(int(node), fanout)
@@ -167,7 +174,7 @@ class BidirectionalNeighborSampler:
                 next_parts.append(neigh)
             if not next_parts:
                 break
-            frontier = np.unique(np.concatenate(next_parts))
+            frontier = np.setdiff1d(np.unique(np.concatenate(next_parts)), expanded, assume_unique=True)
             all_parts.append(frontier)
 
         nodes = np.unique(np.concatenate(all_parts))
@@ -182,6 +189,31 @@ class BidirectionalNeighborSampler:
 def softmax_positive(logits: np.ndarray) -> np.ndarray:
     exp = np.exp(logits - logits.max(axis=1, keepdims=True))
     return exp[:, 1] / exp.sum(axis=1)
+
+
+def mask_evidence_columns(x: torch.Tensor, base_dim: int, names: list[str], keep: str) -> list[int]:
+    if x.size(1) != base_dim + len(names):
+        raise ValueError("Evidence names and input width do not match.")
+    if keep == "all":
+        return []
+    if keep not in {"none", "rule", "llm"} or len(names) <= 6:
+        raise ValueError("Matched ablations require both rule and typed evidence channels.")
+    if not all(n.startswith("scalar_evidence_") for n in names[:6]):
+        raise ValueError("The first six evidence columns must be the rule channels.")
+    masked = [base_dim + i for i in range(len(names))
+              if keep == "none" or (keep == "rule" and i >= 6) or (keep == "llm" and i < 6)]
+    x[:, masked] = 0
+    return masked
+
+
+def model_state_hash(model: torch.nn.Module) -> str:
+    h = hashlib.sha256()
+    for name, value in sorted(model.state_dict().items()):
+        array = value.detach().cpu().contiguous().numpy()
+        h.update(name.encode())
+        h.update(str((array.shape, array.dtype)).encode())
+        h.update(array.tobytes())
+    return h.hexdigest()
 
 
 def metrics_np(y_true: np.ndarray, logits: np.ndarray, threshold: float = 0.5) -> dict[str, float]:
@@ -280,16 +312,22 @@ def predict_nodes(
     node_idx: np.ndarray,
     batch_size: int,
     device: torch.device,
+    evaluation_seed: int | None = None,
 ) -> np.ndarray:
     model.eval()
     logits_parts: list[np.ndarray] = []
-    with torch.no_grad():
-        for seeds in iter_batches(node_idx, batch_size, shuffle=False, rng=sampler.rng):
-            nodes, edge_index, seed_local = sampler.sample(seeds)
-            x_sub = x_cpu[torch.as_tensor(nodes, dtype=torch.long)].to(device)
-            edge_index = edge_index.to(device)
-            logits = model(x_sub, edge_index, None, return_attention=False)
-            logits_parts.append(logits[torch.as_tensor(seed_local, dtype=torch.long, device=device)].detach().cpu().numpy())
+    training_rng = sampler.rng
+    sampler.rng = np.random.default_rng(evaluation_seed if evaluation_seed is not None else 1000045)
+    try:
+        with torch.no_grad():
+            for seeds in iter_batches(node_idx, batch_size, shuffle=False, rng=sampler.rng):
+                nodes, edge_index, seed_local = sampler.sample(seeds)
+                x_sub = x_cpu[torch.as_tensor(nodes, dtype=torch.long)].to(device)
+                edge_index = edge_index.to(device)
+                logits = model(x_sub, edge_index, None, return_attention=False)
+                logits_parts.append(logits[torch.as_tensor(seed_local, dtype=torch.long, device=device)].detach().cpu().numpy())
+    finally:
+        sampler.rng = training_rng
     return np.concatenate(logits_parts, axis=0)
 
 
@@ -298,7 +336,8 @@ def main() -> None:
     set_seed(args.seed)
     started = time.time()
     out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=False)
+    write_json(out_dir / 'started.json', {'args': vars(args), 'started_unix': started})
 
     if args.device == "auto":
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -306,6 +345,8 @@ def main() -> None:
         device = torch.device(args.device)
 
     cache_path = Path(args.graph_cache) if args.graph_cache else None
+    if cache_path is None or not cache_path.is_file():
+        raise ValueError('Repair runs require an existing verified cache; implicit cache creation is disabled.')
     if cache_path is not None and cache_path.exists():
         print(json.dumps({"phase": "load_graph_cache_start", "graph_cache": str(cache_path)}, ensure_ascii=False), flush=True)
         payload = torch.load(cache_path, map_location="cpu", weights_only=False)
@@ -355,6 +396,8 @@ def main() -> None:
                 flush=True,
             )
     data = loaded.data
+    run_provenance = provenance(ROOT, args, data, loaded.feature_columns)
+    write_json(out_dir / 'provenance.json', run_provenance)
     data.edge_attr = None
     print(
         json.dumps(
@@ -474,6 +517,8 @@ def main() -> None:
     else:
         evidence_dim = 0
 
+    masked_evidence_columns = mask_evidence_columns(data.x, base_num_features, evidence_feature_names, args.evidence_keep)
+
     if args.evidence_gate and evidence_dim <= 0:
         raise ValueError("--evidence-gate requires --use-evidence-features and non-empty evidence features.")
 
@@ -503,6 +548,8 @@ def main() -> None:
         evidence_start=base_num_features if args.evidence_gate else None,
         evidence_dim=evidence_dim if args.evidence_gate else None,
     ).to(device)
+    initial_state_sha256 = model_state_hash(model)
+    parameter_count = sum(p.numel() for p in model.parameters())
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     weights = class_weight(data.y, train_idx, num_classes, device)
     if args.balanced_train:
@@ -512,15 +559,12 @@ def main() -> None:
     best_score = -1.0
     best_epoch = 0
     best_row = None
-    best_test_f1_row = None
-    best_test_auc_row = None
     history: list[dict] = []
     best_path = out_dir / "best.pt"
 
     train_metric_idx = train_eval_indices(data.y, train_idx, args.train_eval_max_nodes, rng)
     y_train = data.y[torch.as_tensor(train_metric_idx, dtype=torch.long)].cpu().numpy()
     y_val = data.y[torch.as_tensor(val_idx, dtype=torch.long)].cpu().numpy()
-    y_test = data.y[torch.as_tensor(test_idx, dtype=torch.long)].cpu().numpy()
 
     for epoch in range(1, args.epochs + 1):
         model.train()
@@ -563,31 +607,21 @@ def main() -> None:
                 )
             continue
 
-        train_logits = predict_nodes(model, sampler, data.x, train_metric_idx, args.eval_batch_size, device)
-        val_logits = predict_nodes(model, sampler, data.x, val_idx, args.eval_batch_size, device)
-        test_logits = predict_nodes(model, sampler, data.x, test_idx, args.eval_batch_size, device)
+        train_logits = predict_nodes(model, sampler, data.x, train_metric_idx, args.eval_batch_size, device, args.seed + 1000003)
+        val_logits = predict_nodes(model, sampler, data.x, val_idx, args.eval_batch_size, device, args.seed + 1000003)
 
         train_metrics = metrics_np(y_train, train_logits, 0.5)
         val_metrics = metrics_np(y_val, val_logits, 0.5)
-        test_metrics = metrics_np(y_test, test_logits, 0.5)
         threshold, val_best_threshold_metrics = best_f1_threshold_np(y_val, val_logits)
-        test_at_val_threshold = metrics_np(y_test, test_logits, threshold)
-        test_at_val_threshold["threshold"] = float(threshold)
 
         row = {
             "epoch": epoch,
             "loss": float(np.mean(losses)) if losses else 0.0,
             "train": train_metrics,
             "val": val_metrics,
-            "test": test_metrics,
             "val_best_threshold": val_best_threshold_metrics,
-            "test_at_val_threshold": test_at_val_threshold,
         }
         history.append(row)
-        if best_test_f1_row is None or test_at_val_threshold["f1"] > best_test_f1_row["test_at_val_threshold"]["f1"]:
-            best_test_f1_row = row
-        if best_test_auc_row is None or test_metrics["auc"] > best_test_auc_row["test"]["auc"]:
-            best_test_auc_row = row
 
         if args.selection_metric == "val_f1":
             select_score = val_metrics["f1"]
@@ -610,9 +644,13 @@ def main() -> None:
                     "evidence_dim": evidence_dim,
                     "evidence_feature_names": evidence_feature_names,
                     "model_name": model_name,
+                    "selected_epoch": best_epoch,
+                    "selected_threshold": float(threshold),
                 },
                 best_path,
             )
+            np.savez_compressed(out_dir / 'selected_validation.npz', node_idx=val_idx, label=y_val,
+                                logits=val_logits, threshold=threshold, epoch=epoch)
 
         if epoch == 1 or epoch % 5 == 0:
             print(
@@ -625,13 +663,6 @@ def main() -> None:
                         "val_auc": round(val_metrics["auc"], 5),
                         "val_best_f1": round(val_best_threshold_metrics["f1"], 5),
                         "threshold": round(threshold, 5),
-                        "test_f1": round(test_metrics["f1"], 5),
-                        "test_f1_at_val_threshold": round(test_at_val_threshold["f1"], 5),
-                        "test_best_f1_so_far": round(best_test_f1_row["test_at_val_threshold"]["f1"], 5),
-                        "test_best_f1_epoch": int(best_test_f1_row["epoch"]),
-                        "test_best_f1_threshold": round(best_test_f1_row["test_at_val_threshold"]["threshold"], 5),
-                        "test_best_auc_so_far": round(best_test_auc_row["test"]["auc"], 5),
-                        "test_best_auc_epoch": int(best_test_auc_row["epoch"]),
                     },
                     ensure_ascii=False,
                 ),
@@ -642,7 +673,42 @@ def main() -> None:
             break
 
     if best_row is None:
-        best_row = history[-1]
+        raise RuntimeError('No validation-selected checkpoint; test evaluation is blocked.')
+    selection_seconds = time.time() - started
+    checkpoint = torch.load(best_path, map_location=device, weights_only=False)
+    model.load_state_dict(checkpoint['model'])
+    threshold = best_row['val_best_threshold']['threshold']
+    selected = np.load(out_dir / 'selected_validation.npz', allow_pickle=False)
+    replay_val = predict_nodes(model, sampler, data.x, val_idx, args.eval_batch_size, device, args.seed + 1000003)
+    np.testing.assert_allclose(replay_val, selected['logits'], rtol=1e-5, atol=1e-5)
+    if not np.array_equal(softmax_positive(replay_val) >= threshold,
+                          softmax_positive(selected['logits']) >= threshold):
+        raise RuntimeError('Checkpoint validation replay changes selected decisions; test is blocked.')
+    test_logits = predict_nodes(model, sampler, data.x, test_idx, args.eval_batch_size, device, args.seed + 1000003)
+    y_test = data.y[torch.as_tensor(test_idx, dtype=torch.long)].cpu().numpy()
+    final_test = metrics_np(y_test, test_logits, .5)
+    final_test_at_val = metrics_np(y_test, test_logits, threshold)
+    final_test_at_val['threshold'] = float(threshold)
+    np.savez_compressed(out_dir / 'final_predictions.npz', node_idx=test_idx, label=y_test,
+                        logits=test_logits, positive_score=softmax_positive(test_logits), threshold=threshold)
+    # The second test forward is an integrity replay, never a model-selection step.
+    replay_model = build_model(model_name, in_channels=data.x.size(-1), num_classes=num_classes,
+                               hidden_channels=args.hidden, layers=args.layers, heads=args.heads,
+                               dropout=args.dropout, edge_dim=None,
+                               evidence_start=base_num_features if args.evidence_gate else None,
+                               evidence_dim=evidence_dim if args.evidence_gate else None).to(device)
+    replay_model.load_state_dict(torch.load(best_path, map_location=device, weights_only=False)['model'])
+    replay_test = predict_nodes(replay_model, sampler, data.x, test_idx, args.eval_batch_size, device, args.seed + 1000003)
+    np.testing.assert_allclose(replay_test, test_logits, rtol=1e-5, atol=1e-5)
+    if not np.array_equal(softmax_positive(replay_test) >= threshold, softmax_positive(test_logits) >= threshold):
+        raise RuntimeError('Independent checkpoint replay changes test decisions; quarantine this run.')
+    write_json(out_dir / 'checkpoint_replay.json', {
+        'status': 'passed', 'rtol': 1e-5, 'atol': 1e-5,
+        'validation_max_abs_logit_error': float(np.abs(replay_val - selected['logits']).max()),
+        'test_max_abs_logit_error': float(np.abs(replay_test - test_logits).max()),
+        'test_decisions_identical': True, 'independent_model_loaded_from_checkpoint': True,
+        'test_replay_used_for_selection': False, 'checkpoint_sha256': sha256_file(best_path),
+    })
     metrics = {
         "best_epoch": best_epoch,
         "selection_metric": args.selection_metric,
@@ -652,10 +718,21 @@ def main() -> None:
         "best_val_ap": best_row["val"]["ap"],
         "best_val_threshold_f1": best_row["val_best_threshold"]["f1"],
         "best_threshold": best_row["val_best_threshold"]["threshold"],
-        "best_test": best_row["test"],
-        "best_test_at_val_threshold": best_row["test_at_val_threshold"],
-        "history_best_test_at_val_threshold": best_test_f1_row,
-        "history_best_test_auc": best_test_auc_row,
+        "best_test": final_test,
+        "best_test_at_val_threshold": final_test_at_val,
+        "test_evaluation_count": 1,
+        "test_audit_replay_count": 1,
+        "initial_state_sha256": initial_state_sha256,
+        "parameter_count": parameter_count,
+        "sampler_protocol": "unique_bidirectional_neighbors_no_self_once_per_destination_v3",
+        "checkpoint_sha256": sha256_file(best_path),
+        "predictions_sha256": sha256_file(out_dir / 'final_predictions.npz'),
+        "validation_predictions_sha256": sha256_file(out_dir / 'selected_validation.npz'),
+        "checkpoint_replay_sha256": sha256_file(out_dir / 'checkpoint_replay.json'),
+        "provenance_sha256": sha256_file(out_dir / 'provenance.json'),
+        "timing": {'through_selection_seconds': selection_seconds, 'total_seconds': time.time() - started},
+        "peak_cuda_allocated_bytes": torch.cuda.max_memory_allocated(device) if device.type == 'cuda' else None,
+        "peak_process_rss_bytes": peak_rss_bytes(),
         "last": history[-1],
         "data": {
             "num_nodes": int(data.num_nodes),
@@ -677,13 +754,17 @@ def main() -> None:
             "llm_evidence_path": args.llm_evidence,
             "evidence_feature_names": evidence_feature_names,
             "evidence_stats": evidence_stats,
+            "evidence_keep": args.evidence_keep,
+            "masked_evidence_columns": masked_evidence_columns,
             "model_name": model_name,
         },
         "args": vars(args),
         "history": history,
     }
     with (out_dir / "metrics.json").open("w", encoding="utf-8") as fh:
-        json.dump(metrics, fh, ensure_ascii=False, indent=2)
+        json.dump(metrics, fh, ensure_ascii=False, indent=2, allow_nan=False)
+    from scripts.audit_run import audit_run
+    audit_run(out_dir)
     print(
         json.dumps(
             {
@@ -692,7 +773,7 @@ def main() -> None:
                 "selection_metric": args.selection_metric,
                 "best_selection_score": best_score,
                 "best_val_threshold_f1": best_row["val_best_threshold"]["f1"],
-                "best_test_at_val_threshold": best_row["test_at_val_threshold"],
+                "best_test_at_val_threshold": final_test_at_val,
             },
             ensure_ascii=False,
             indent=2,

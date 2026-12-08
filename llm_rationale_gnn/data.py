@@ -532,10 +532,16 @@ def append_typed_node_evidence_features(
             raise ValueError(f"Evidence file missing columns for typed features: {sorted(missing)}")
 
         if "polarity" not in chunk.columns:
-            chunk = chunk.assign(polarity="support")
-
-        pos = pd.to_numeric(chunk["edge_pos"], errors="coerce").fillna(-1).astype(np.int64).to_numpy()
-        scores = pd.to_numeric(chunk["evidence_score"], errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=np.float32)
+            raise ValueError('Typed evidence must explicitly declare polarity.')
+        raw_pos = pd.to_numeric(chunk["edge_pos"], errors="raise").to_numpy()
+        if not np.isfinite(raw_pos).all() or not np.equal(raw_pos, np.floor(raw_pos)).all():
+            raise ValueError('Grounding edge positions must be finite integers.')
+        pos = raw_pos.astype(np.int64)
+        scores = pd.to_numeric(chunk["evidence_score"], errors="raise").to_numpy(dtype=np.float32)
+        if not np.isfinite(scores).all() or ((scores < 0) | (scores > 1)).any():
+            raise ValueError('Invalid evidence confidence; clipping is forbidden.')
+        if ((pos < 0) | (pos >= int(data.num_edges))).any():
+            raise ValueError('Grounding edge outside current graph.')
         types = chunk["evidence_type"].astype(str).to_numpy()
         pols = chunk["polarity"].astype(str).str.lower().to_numpy()
 
@@ -546,7 +552,7 @@ def append_typed_node_evidence_features(
         for edge_pos, score, typ, polarity in zip(pos[valid], scores[valid], types[valid], pols[valid]):
             channel = channel_to_idx.get((str(typ), str(polarity).lower()))
             if channel is None:
-                continue
+                raise ValueError(f'Unknown typed channel: {typ}/{polarity}')
             key = (int(edge_pos), int(channel))
             old_score = dedup_scores.get(key)
             if old_score is None or float(score) > old_score:
