@@ -1,0 +1,42 @@
+{
+  "all_unified_per_seed.csv": {
+    "sha256": "668ff59c4df33e7f4ef0f61d80530c222d6133191a7ce493b3d1eea1df06339d",
+    "bytes": 17911
+  },
+  "dir_dense_emb_all4_per_seed.csv": {
+    "sha256": "1ce63351346e1b62a6e225f0fcc45ff388a0755887ca3bed96fa754a073dc9ce",
+    "bytes": 3766
+  },
+  "fair_k_sweep_bf16_summary.csv": {
+    "sha256": "e319a091ded439d24c70beeb31c1752e0c64d9e1ecd06e9fe145befb10e0799f",
+    "bytes": 508
+  },
+  "motiflens_final_per_seed.csv": {
+    "sha256": "f24abb3448b86e28ebec27aefc10f477af811b5c85cd6f408d3d1e7cc3eed3e7",
+    "bytes": 6565
+  },
+  "paired_significance_final.csv": {
+    "sha256": "c2893c513a8f6215d0de8fc51187f85e133bc401cbbcb09a31ae8b6c8d4457a0",
+    "bytes": 16475
+  },
+  "perturbation_motiflens_final_per_seed.csv": {
+    "sha256": "283fa9b859ca091ff45349de6dbf13d65ae2ec411c3175c009ed36b22fb60189",
+    "bytes": 5466
+  },
+  "perturbation_motiflens_final_summary.csv": {
+    "sha256": "15a08ed24a879312cb440ac70fcc2179ac4db77779facbf6909b56ba7eb0bac1",
+    "bytes": 1129
+  },
+  "sensitivity_motiflens_all4_per_seed.csv": {
+    "sha256": "d4e41bf322d5cac2987925456f0036a228e18a0b42c009ac0b81c84663372d82",
+    "bytes": 5148
+  },
+  "tie_aware_motiflens_all4_per_seed.csv": {
+    "sha256": "358ac8f556a1470254ab8cfc5048e7ada8beb6167c2ad9332e2a5547b088198f",
+    "bytes": 5157
+  },
+  "unified_inductive_per_seed.csv": {
+    "sha256": "4b80692757fd5d510281f872ea0f73709fee23120e8f0626c9da036b9889065c",
+    "bytes": 5355
+  }
+}
