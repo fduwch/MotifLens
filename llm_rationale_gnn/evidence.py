@@ -68,7 +68,7 @@ def compute_time_since_last_inflow(edge_df: pd.DataFrame) -> np.ndarray:
     return delays
 
 
-def candidate_feature_frame(edge_df: pd.DataFrame) -> pd.DataFrame:
+def candidate_feature_frame(edge_df: pd.DataFrame, *, num_nodes: int | None = None) -> pd.DataFrame:
     amount = pd.to_numeric(edge_df.get("amount_num", 1.0), errors="coerce").fillna(0.0).clip(lower=0.0).to_numpy(dtype=np.float64)
     if "timestamp_num" in edge_df.columns:
         ts = pd.to_numeric(edge_df["timestamp_num"], errors="coerce").fillna(np.inf).to_numpy(dtype=np.float64)
@@ -76,7 +76,7 @@ def candidate_feature_frame(edge_df: pd.DataFrame) -> pd.DataFrame:
         ts = np.full(len(edge_df), np.inf, dtype=np.float64)
     src = edge_df["src_idx"].to_numpy(dtype=np.int64)
     dst = edge_df["dst_idx"].to_numpy(dtype=np.int64)
-    num_nodes = int(max(src.max(initial=0), dst.max(initial=0)) + 1)
+    num_nodes = max(num_nodes or 0, int(max(src.max(initial=0), dst.max(initial=0)) + 1))
 
     out_degree = np.bincount(src, minlength=num_nodes).astype(np.float64)
     in_degree = np.bincount(dst, minlength=num_nodes).astype(np.float64)
@@ -107,8 +107,8 @@ def candidate_feature_frame(edge_df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def rule_score_candidates(edge_df: pd.DataFrame, config: EvidenceConfig) -> pd.DataFrame:
-    df = candidate_feature_frame(edge_df)
+def rule_score_candidates(edge_df: pd.DataFrame, config: EvidenceConfig, *, num_nodes: int | None = None) -> pd.DataFrame:
+    df = candidate_feature_frame(edge_df, num_nodes=num_nodes)
     rapid = ((df["time_since_last_inflow"] >= 0) & (df["time_since_last_inflow"] <= config.rapid_seconds)).to_numpy(dtype=np.float64)
     high_value = df["amount_percentile"].to_numpy(dtype=np.float64)
     new_counterparty = df["receiver_new_like"].to_numpy(dtype=np.float64)

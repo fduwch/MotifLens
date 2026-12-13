@@ -1,4 +1,4 @@
-"""Canonical MotifLens training, fixed-width 48-channel ablation, and perturbation evaluation script.
+"""Canonical MotifLens training and fixed-width 48-channel ablation.
 Implements the exact architecture in Section 4.3 (Equations 5-8) and Section 7 (Equation 9):
   - 2-layer directed message-passing encoder (DirSAGELayer, LayerNorm, fanouts (10,5) per direction)
     consuming clean account features + 6 graph-wide rule channels [x_u; m_r * phi_rule(u)]
@@ -6,7 +6,7 @@ Implements the exact architecture in Section 4.3 (Equations 5-8) and Section 7 (
     LLM Motif channels + 4 polarity-by-direction log-sums (46 dims -> 16 -> 64, GELU, dropout 0.25/0.50,
     presence mask, weight decay 1e-2)
   - Focal loss (gamma=2), 16x positive repeat, 4:1 negative ratio capped at 4x available negatives,
-    validation-F1 checkpoint & threshold selection, and optional channel/card perturbation evaluation.
+    validation-F1 checkpoint and threshold selection.
 """
 from __future__ import annotations
 
@@ -204,9 +204,16 @@ def main():
     ap.add_argument("--save-checkpoint", action="store_true")
     args = ap.parse_args()
 
+    for branch in ("rule", "llm"):
+        path = getattr(args, branch + "_evidence")
+        if path is None and args.keep in (branch, "all"):
+            ap.error(f"--{branch}-evidence is required with --keep {args.keep}")
+        if path is not None and not path.is_file():
+            ap.error(f"Cannot read --{branch}-evidence at {path}")
+
     args.out.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
-    loaded = load_graph(str(args.data), build_edge_attr=False, seed=args.seed, ignore_split_column=True)
+    loaded = load_graph(str(args.data), build_edge_attr=False, seed=args.seed, use_split_column=False)
     data = loaded.data
     sampler = FastDirectedSampler(data.edge_index, int(data.num_nodes), (10, 5), args.seed)
     x_base, x_rule, x_llm = build_48_channel_features(data, args.rule_evidence, args.llm_evidence)
