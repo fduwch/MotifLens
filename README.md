@@ -127,4 +127,4 @@ The training script uses the supplied seed for stratified resplitting. Include b
 The per-seed CSVs for the original benchmark and ranking sensitivity analysis are in `outputs/bcra_r1_202612/` (see `outputs/README.md`). Historical June 2026 exploratory logs are preserved separately under `archive/june2026_exploratory/`.
 
 
-Run `python scripts/check_results.py` to check all ten benchmark CSVs against the original SHA-256 manifest. Git can convert line endings during checkout. The checker tests the original bytes and the LF and CRLF representations without changing any files.
+Run `python scripts/check_results.py` to check all fifteen benchmark CSVs against the SHA-256 manifest. Git can convert line endings during checkout. The checker tests the original bytes and the LF and CRLF representations without changing any files.

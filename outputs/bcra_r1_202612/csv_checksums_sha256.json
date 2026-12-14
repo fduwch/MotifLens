@@ -3,6 +3,10 @@
     "sha256": "668ff59c4df33e7f4ef0f61d80530c222d6133191a7ce493b3d1eea1df06339d",
     "bytes": 17911
   },
+  "cross_llm_full_per_seed.csv": {
+    "sha256": "2bb457c89dee20321b4e05dcdfcfa2cced1619899d552068ea79c1d4b2cb2ab1",
+    "bytes": 3450
+  },
   "dir_dense_emb_all4_per_seed.csv": {
     "sha256": "1ce63351346e1b62a6e225f0fcc45ff388a0755887ca3bed96fa754a073dc9ce",
     "bytes": 3766
@@ -11,13 +15,25 @@
     "sha256": "e319a091ded439d24c70beeb31c1752e0c64d9e1ecd06e9fe145befb10e0799f",
     "bytes": 508
   },
+  "inductive_full5_per_seed.csv": {
+    "sha256": "22f7fa33cb2af4d0ee9b0dbab9cc36357847d71d8c31916b756d39df06cc6397",
+    "bytes": 8625
+  },
   "motiflens_final_per_seed.csv": {
     "sha256": "f24abb3448b86e28ebec27aefc10f477af811b5c85cd6f408d3d1e7cc3eed3e7",
     "bytes": 6565
   },
+  "paired_holm_12baselines.csv": {
+    "sha256": "387dec49eec1751331c9d2aab474853cc4c534be68f317c8e60ab8ff34093ac9",
+    "bytes": 15445
+  },
   "paired_significance_final.csv": {
     "sha256": "c2893c513a8f6215d0de8fc51187f85e133bc401cbbcb09a31ae8b6c8d4457a0",
     "bytes": 16475
+  },
+  "pcgnn_zipzap_per_seed.csv": {
+    "sha256": "dbb49f4b367fccd9cb2dc23e4cd4141756722b90a1329397daae84aca043bf04",
+    "bytes": 5038
   },
   "perturbation_motiflens_final_per_seed.csv": {
     "sha256": "283fa9b859ca091ff45349de6dbf13d65ae2ec411c3175c009ed36b22fb60189",
@@ -30,6 +46,10 @@
   "sensitivity_motiflens_all4_per_seed.csv": {
     "sha256": "d4e41bf322d5cac2987925456f0036a228e18a0b42c009ac0b81c84663372d82",
     "bytes": 5148
+  },
+  "tie_aware_all4_full_per_seed.csv": {
+    "sha256": "f90e26473e96f4e8e476e340795e5a3157062c1087b1891b3188b271f2c1b8e7",
+    "bytes": 5836
   },
   "tie_aware_motiflens_all4_per_seed.csv": {
     "sha256": "358ac8f556a1470254ab8cfc5048e7ada8beb6167c2ad9332e2a5547b088198f",
